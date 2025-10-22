@@ -1,0 +1,139 @@
+#Version V.2
+import csv
+import tkinter as tk
+from tkinter import filedialog
+import customtkinter as ctk
+
+# Configuración de CustomTkinter
+ctk.set_appearance_mode("System")
+ctk.set_default_color_theme("blue")
+
+THRESHOLD_USER = 20.0
+THRESHOLD_SHARED = 10.0
+
+class MailboxCheckerApp(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+
+        self.title("Chequeador de capacidad de correos")
+        self.geometry("960x720")  # 20% más grande
+        self.resizable(False, False)
+
+        self.csv_path = None
+
+        # Botón para seleccionar CSV
+        self.btn_load = ctk.CTkButton(self, text="Seleccionar CSV", command=self.load_csv, corner_radius=10)
+        self.btn_load.pack(pady=15)
+
+        # Botón para generar informe
+        self.btn_report = ctk.CTkButton(self, text="Generar informe", command=self.generate_report, corner_radius=10)
+        self.btn_report.pack(pady=5)
+
+        # Área de texto para resultados
+        self.text_area = ctk.CTkTextbox(self, width=900, height=600)
+        self.text_area.pack(pady=10)
+        self.text_area.configure(state="disabled")
+
+    def load_csv(self):
+        file_path = filedialog.askopenfilename(
+            filetypes=[("CSV Files", "*.csv")],
+            title="Seleccionar archivo CSV"
+        )
+        if file_path:
+            self.csv_path = file_path
+            self.text_area.configure(state="normal")
+            self.text_area.delete("0.0", tk.END)
+            self.text_area.insert(tk.END, f"✅ CSV cargado: {file_path}\nPresiona 'Generar informe' para analizar.\n")
+            self.text_area.configure(state="disabled")
+
+    def generate_report(self):
+        if not self.csv_path:
+            self.text_area.configure(state="normal")
+            self.text_area.insert(tk.END, "❌ No se ha seleccionado ningún CSV.\n")
+            self.text_area.configure(state="disabled")
+            return
+
+        self.text_area.configure(state="normal")
+        self.text_area.delete("0.0", tk.END)
+        self.text_area.insert(tk.END, "🔍 Analizando CSV...\n")
+        self.text_area.update()
+
+        self.process_csv(self.csv_path)
+        self.text_area.configure(state="disabled")
+
+    def process_csv(self, path):
+        alertas_user = []
+        alertas_shared = []
+        not_archived = []
+        errores = []
+
+        with open(path, newline='', encoding='utf-8') as csvfile:
+            reader = csv.reader(csvfile, delimiter=',', quotechar='"')
+            rows = list(reader)
+
+        # Limpiar comillas en encabezados
+        headers_raw = rows[0]
+        headers = [h.strip().replace('"', '') for h in headers_raw]
+
+        try:
+            idx_free = headers.index("TotalFreeSpace")
+            idx_archive = headers.index("ArchivingActive")
+            idx_capacity = headers.index("mailboxCapacity")
+        except ValueError as e:
+            self.text_area.insert(tk.END, f"❌ No se encontró columna requerida: {e}\n")
+            return
+
+        for lineno, row in enumerate(rows[1:], start=2):
+            try:
+                row = [c.strip().replace('"', '') for c in row]
+                free_val = float(row[idx_free].replace(',', '.'))
+                mailbox = row[0]
+                arch_active = row[idx_archive]
+                capacity_val = float(row[idx_capacity].replace(',', '.'))
+
+                if arch_active.lower() == "not active":
+                    not_archived.append((lineno, mailbox, free_val))
+
+                if capacity_val == 49:  # Shared mailbox
+                    if free_val < THRESHOLD_SHARED:
+                        alertas_shared.append((lineno, mailbox, free_val))
+                else:
+                    if free_val < THRESHOLD_USER:
+                        alertas_user.append((lineno, mailbox, free_val))
+
+            except Exception as e:
+                mailbox = row[0] if row else "(sin Mailbox)"
+                errores.append((lineno, mailbox, str(e)))
+
+        # Mostrar resultados
+        self.text_area.insert(tk.END, "\n")
+        if alertas_user:
+            self.text_area.insert(tk.END, f"⚠️ **MAILBOXES NORMALES CON MENOS DE {THRESHOLD_USER} GB LIBRES:**\n")
+            for ln, mb, val in alertas_user:
+                self.text_area.insert(tk.END, f"  Línea {ln}: {mb} → {val:.3f} GB libres\n")
+        else:
+            self.text_area.insert(tk.END, f"✅ Ningún mailbox normal tiene menos de {THRESHOLD_USER} GB libres.\n")
+
+        if alertas_shared:
+            self.text_area.insert(tk.END, f"\n⚠️ **SHARED MAILBOXES CON MENOS DE {THRESHOLD_SHARED} GB LIBRES:**\n")
+            for ln, mb, val in alertas_shared:
+                self.text_area.insert(tk.END, f"  Línea {ln}: {mb} → {val:.3f} GB libres\n")
+        else:
+            self.text_area.insert(tk.END, f"✅ Ningún Shared Mailbox tiene menos de {THRESHOLD_SHARED} GB libres.\n")
+
+        if not_archived:
+            self.text_area.insert(tk.END, f"\n⚠️ **MAILBOXES SIN ARCHIVADO ACTIVO:**\n")
+            for ln, mb, val in not_archived:
+                self.text_area.insert(tk.END, f"  Línea {ln}: {mb} → {val:.3f} GB libres\n")
+        else:
+            self.text_area.insert(tk.END, f"✅ Todos los mailboxes tienen archivado activo.\n")
+
+        if errores:
+            self.text_area.insert(tk.END, f"\n⚠️ {len(errores)} filas no se pudieron procesar:\n")
+            for ln, mb, err in errores:
+                self.text_area.insert(tk.END, f"  Línea {ln}: {mb} → Error: {err}\n")
+
+
+if __name__ == "__main__":
+    app = MailboxCheckerApp()
+    app.mainloop()
